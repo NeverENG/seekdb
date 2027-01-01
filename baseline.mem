@@ -1,0 +1,9 @@
+empty_rhs calls=1 allocs=0 bytes=0 max_live=0 sum=0
+sep_rhs calls=1 allocs=0 bytes=0 max_live=0 sum=0
+both calls=1 allocs=30 bytes=1048792 max_live=655384 sum=1
+shops calls=100000 allocs=200003 bytes=20793804 max_live=208 sum=35807.92583501339
+short calls=1 allocs=2 bytes=80 max_live=80 sum=0.5
+repeat calls=1 allocs=4 bytes=180 max_live=152 sum=0.75
+diverse calls=1 allocs=16 bytes=524436 max_live=393272 sum=0.0000652159724268131
+punct calls=1 allocs=1 bytes=40 max_live=40 sum=0
+empty calls=1 allocs=0 bytes=0 max_live=0 sum=0

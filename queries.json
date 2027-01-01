@@ -1,0 +1,20 @@
+{
+  "shops": "SELECT count(*),sum(similarity(name,'Ocen Cafe 512')::float8) FROM shops;",
+  "tiny": "SELECT sum(similarity('cat', 'cats' || i::text)::float8) FROM generate_series(1,100000) AS g(i);",
+  "rEmpty": "SELECT similarity(t,'') FROM big;",
+  "lEmpty": "SELECT similarity('',t) FROM big;",
+  "rGap": "SELECT similarity(t,'---') FROM big;",
+  "lGap": "SELECT similarity('---',t) FROM big;",
+  "repeat": "SELECT similarity(t,'ocean') FROM big;",
+  "reverse": "SELECT similarity('ocean',t) FROM big;",
+  "repeat2": "SELECT similarity(t,t) FROM big;",
+  "diverse": "SELECT similarity(t,'ocean') FROM mixed;",
+  "diverse2": "SELECT similarity(t,t) FROM mixed;",
+  "one": "SELECT sum(similarity(x,'a')::float8) FROM mini;",
+  "punct": "SELECT sum(similarity(x,'---')::float8) FROM mini;",
+  "repeatA": "SELECT similarity(a,'a') FROM runa;",
+  "period": "SELECT similarity(b,'xyz') FROM runb;",
+  "mixed2": "SELECT similarity(t,u) FROM mixed;",
+  "empty": "SELECT sum(similarity('',x)::float8) FROM mini;",
+  "small": "SELECT sum(similarity('cat',x||'at')::float8) FROM mini;"
+}
