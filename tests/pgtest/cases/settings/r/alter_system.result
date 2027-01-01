@@ -59,3 +59,9 @@ sourceline	seqno	setting	applied	error
 1	1	8	f	max_syslog_file_count requires a server restart
 setting	pending_restart
 8	f
+setting	pending_restart
+16777216	t
+setting	pending_restart
+33554432	f
+resident_row_watermark
+16777216

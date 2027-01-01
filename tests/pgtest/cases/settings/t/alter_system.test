@@ -104,3 +104,16 @@ SELECT setting, pending_restart FROM pg_settings WHERE name='max_syslog_file_cou
 ALTER SYSTEM RESET max_syslog_file_count;
 --kill
 --start
+
+-- Larger atomic imports require an explicit instance memory budget.
+--error 22023
+ALTER SYSTEM SET resident_row_watermark=16777215;
+ALTER SYSTEM SET resident_row_watermark=33554432;
+SELECT setting, pending_restart FROM pg_settings WHERE name='resident_row_watermark';
+--kill
+--start
+SELECT setting, pending_restart FROM pg_settings WHERE name='resident_row_watermark';
+ALTER SYSTEM RESET resident_row_watermark;
+--kill
+--start
+SHOW resident_row_watermark;

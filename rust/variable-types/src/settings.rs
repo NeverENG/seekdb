@@ -159,6 +159,7 @@ settings! {
     PlpgsqlVariableConflict => plpgsql.variable_conflict: SessionDefault, Text(Cow::Borrowed("error")), "resolve conflicting PL/pgSQL and SQL names";
     Port => port: Restart, Integer(5432) { min: 0, max: 65535, unit: Unit::Plain }, "PostgreSQL port (0 lets the OS choose)";
     RandomPageCost => random_page_cost: SessionDefault, Text(Cow::Borrowed("4")), "Sets the planner's estimate of the cost of a nonsequentially fetched disk page.";
+    ResidentRowWatermark => resident_row_watermark: Restart, Integer(16 << 20) { min: 16 << 20, max: (usize::MAX / 8) as u64, unit: Unit::Bytes }, "Resident row maintenance threshold in bytes. Higher values allow larger transactions and increase memory use.";
     RestrictNonsystemRelationKind => restrict_nonsystem_relation_kind: SessionDefault, Text(Cow::Borrowed("")), "restrict access to non-system views and foreign tables";
     Role => role: ReadOnly, Text(Cow::Borrowed("none")), "active role";
     RowSecurity => row_security: SessionDefault, Bool(true), "apply row policies or fail if filtering is required";

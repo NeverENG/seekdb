@@ -30,6 +30,7 @@ const STARTUP_SETTINGS: &[Key] = &[
     Key::MaintenanceWorkers,
     Key::MaxSyslogFileCount,
     Key::MaxSyslogFileSize,
+    Key::ResidentRowWatermark,
     Key::StatementTimeout,
     Key::LockTimeout,
     Key::TransactionTimeout,

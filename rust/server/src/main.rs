@@ -96,6 +96,10 @@ fn run(config: Arc<Config>, instance_lock: &mut InstanceLock) -> io::Result<()> 
     let data_directory = Path::new(settings.effective.text(Key::DataDirectory));
     let instance = Instance::start(data_directory)?;
     let database = &instance.main;
+    let watermark = usize::try_from(settings.effective.integer(Key::ResidentRowWatermark))
+        .and_then(std::num::NonZeroUsize::try_from)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+    database.set_resident_pressure(watermark);
     database.initialize_with_password(password.as_deref())
         .map_err(|error| io::Error::other(format!("open SQL catalog: {error:?}")))?;
     database.discard_orphan_namespaces()

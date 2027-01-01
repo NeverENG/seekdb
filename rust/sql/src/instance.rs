@@ -69,6 +69,10 @@ impl RowStore {
         Ok(())
     }
 
+    pub fn set_resident_pressure(&self, bytes: std::num::NonZeroUsize) {
+        self.engine().set_resident_pressure(bytes);
+    }
+
     pub fn start_maintenance(
         &self,
         settings: impl Fn() -> (Duration, usize) + Send + 'static,
