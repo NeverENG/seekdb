@@ -115,6 +115,7 @@ def check_binary(db):
     fields = [struct.pack("!" + fmt, value) for fmt, value in
               zip("bhiqfd", (1, -123, -(2**31), 2**63 - 1, -0.5, 1.25))]
     row = struct.pack("!h", len(fields))
+    field_ends = []
     for data in fields:
         for size in (len(data) - 1, len(data) + 1):
             prefix = header + row + struct.pack("!i", size)
@@ -122,6 +123,12 @@ def check_binary(db):
             if size:
                 rejected(db, fixed, prefix + bytes(size - 1), "22P04")
         row += struct.pack("!i", len(data)) + data
+        field_ends.append(len(row))
+    # A correct width takes the direct read path. Truncate each field of
+    # the second row and verify that COPY rolls back the complete first row.
+    for end in field_ends:
+        rejected(db, fixed, header + row + row[:end - 1], "22P04")
+        assert db.execute("SELECT count(*) FROM fixed_rows").fetchone() == (0,)
     wire = header + row + b"\xff\xff"
     assert send(db, fixed, *(wire[i:i + 3] for i in range(0, len(wire), 3))) == 1
     assert read(db, "COPY fixed_rows TO STDOUT (FORMAT binary)", 1) == wire
