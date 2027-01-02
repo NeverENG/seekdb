@@ -17,7 +17,7 @@ use super::{
 };
 use super::super::BufferReads;
 use parser::query::PgExplainOptions;
-use serde_json::{json, Value};
+use serde_json::{json, Number, Value};
 use sql_types::postgres::identifier::quote;
 
 impl Runtime {
@@ -654,14 +654,14 @@ impl Plan {
             }
             plan["Node Type"] = Value::from(step.label());
             if let Some(estimate) = step.estimate.filter(|_| options.costs) {
-                if estimate.startup.is_finite() {
-                    plan["Startup Cost"] = json!(estimate.startup);
+                if let Some(cost) = Number::from_f64(estimate.startup) {
+                    plan["Startup Cost"] = Value::Number(cost);
                 }
-                if estimate.total.is_finite() {
-                    plan["Total Cost"] = json!(estimate.total);
+                if let Some(cost) = Number::from_f64(estimate.total) {
+                    plan["Total Cost"] = Value::Number(cost);
                 }
-                plan["Plan Rows"] = json!(estimate.rows);
-                plan["Plan Width"] = json!(estimate.width);
+                plan["Plan Rows"] = Value::from(estimate.rows);
+                plan["Plan Width"] = Value::from(estimate.width);
             }
             step.runtime.json(&mut plan, matches!(step.op, Operator::Modification(_)));
             if options.verbose && options.analyze && !step.workers.is_empty() {
