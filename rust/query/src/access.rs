@@ -89,7 +89,7 @@ impl Expr {
         calls
     }
 
-    fn collect_functions(&self, calls: &mut BTreeSet<Oid>) {
+    pub fn collect_functions(&self, calls: &mut BTreeSet<Oid>) {
         if let Self::Predicate(p) = self {
             calls.extend(p.operator_calls());
         } else if let Some(oid) = self.called_function() {

@@ -303,7 +303,7 @@ impl Table {
             definitions.sort_by_key(|i| !i.valid);
         }
         for index in definitions {
-            defaults.write_calls.extend(index.parts.iter().flat_map(crate::IndexPart::index_calls));
+            defaults.write_calls.extend(crate::IndexPart::index_calls(&index.parts));
             let (encoding, parts) = if let Some(encoding) = index.catalog_encoding {
                 (encoding, Vec::new())
             } else if let Some(encoding) = index.access.projected_encoding() {

@@ -71,25 +71,24 @@ impl IndexExpression {
 
 impl Resolver<'_, '_> {
     pub fn require_index_calls(self, parts: &[IndexPart]) -> Result<()> {
-        for part in parts {
-            for oid in part.index_calls() {
-                self.require_execute(oid)?;
-            }
+        for oid in IndexPart::index_calls(parts) {
+            self.require_execute(oid)?;
         }
         Ok(())
     }
 }
 
 impl IndexPart {
-    // Stored steps do not re-enter the language handler to check EXECUTE.
-    pub(crate) fn index_calls(&self) -> std::collections::BTreeSet<Oid> {
+    pub(crate) fn index_calls(parts: &[Self]) -> std::collections::BTreeSet<Oid> {
+        // Stored steps bypass the language handler. Collect all EXECUTE
+        // checks once, including operators shared across steps and keys.
         let mut calls = std::collections::BTreeSet::new();
-        if let Self::Expression(key, _) = self {
-            if let Some((result, steps)) = key.value.index_steps() {
-                calls.extend(key.value.called_function());
-                for step in steps.iter().chain([result]) {
-                    calls.extend(step.called_functions());
-                }
+        for part in parts {
+            let IndexPart::Expression(key, _) = part else { continue };
+            let Some((result, steps)) = key.value.index_steps() else { continue };
+            calls.extend(key.value.called_function());
+            for step in steps.iter().chain([result]) {
+                step.collect_functions(&mut calls);
             }
         }
         calls
