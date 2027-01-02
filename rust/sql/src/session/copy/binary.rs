@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{CopyActivity, Encoding, Field, Oid, text};
+use super::{text, CopyActivity, Encoding, Field, Oid};
 use sql_error::{Diagnostic, SqlState};
 use std::io::{BufRead, Read};
 use values::ScalarValue;
@@ -79,48 +79,45 @@ fn read_value(
             ),
         )
     };
-    if field.ty == Oid::UUID {
-        const WIDTH: usize = Oid::UUID.len_bytes() as usize;
-        if len == WIDTH as u64 {
-            return ScalarValue::from_bytes(field.logical.base_type(), &read::<WIDTH>(source)?)
-                .map_err(|_| invalid().into());
-        }
-        // A truncated COPY field takes precedence over the UUID length error.
-        if std::io::copy(&mut source.take(len), &mut std::io::sink())? != len {
-            return Err(malformed("unexpected EOF in COPY data"));
-        }
-        if len < WIDTH as u64 {
-            return Err(Diagnostic::error(
-                SqlState::PROTOCOL_VIOLATION,
-                "insufficient data left in message",
+    const UUID_WIDTH: usize = Oid::UUID.len_bytes() as usize;
+    // Fixed-width columns commonly accompany UUIDs. Decode directly from
+    // the stream without allocating a temporary Vec for every column.
+    match (field.ty, len) {
+        (Oid::BOOL, 1) => return Ok(ScalarValue::boolean(read::<1>(source)?[0] != 0)),
+        (Oid::INT2, 2) => return Ok(ScalarValue::smallint(i16::from_be_bytes(read(source)?))),
+        (Oid::INT4, 4) => return Ok(ScalarValue::integer(i32::from_be_bytes(read(source)?))),
+        (Oid::INT8, 8) => return Ok(ScalarValue::bigint(i64::from_be_bytes(read(source)?))),
+        (Oid::FLOAT4, 4) => return Ok(ScalarValue::float(f32::from_be_bytes(read(source)?))),
+        (Oid::FLOAT8, 8) => return Ok(ScalarValue::double(f64::from_be_bytes(read(source)?))),
+        (Oid::UUID, n) if n == UUID_WIDTH as u64 => {
+            return ScalarValue::from_bytes(
+                field.logical.base_type(),
+                &read::<UUID_WIDTH>(source)?,
             )
-            .into());
+            .map_err(|_| invalid().into());
         }
-        return Err(invalid().into());
+        (Oid::BYTEA | Oid::NAME | Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR, _) => {}
+        _ => {
+            // A truncated COPY stream takes precedence over a length error.
+            if std::io::copy(&mut source.take(len), &mut std::io::sink())? != len {
+                return Err(malformed("unexpected EOF in COPY data"));
+            }
+            if field.ty == Oid::UUID && len < UUID_WIDTH as u64 {
+                return Err(Diagnostic::error(
+                    SqlState::PROTOCOL_VIOLATION,
+                    "insufficient data left in message",
+                )
+                .into());
+            }
+            return Err(invalid().into());
+        }
     }
     // Never allocate according to an untrusted length before reading the payload.
     let mut data = Vec::new();
     if source.take(len).read_to_end(&mut data)? as u64 != len {
         return Err(malformed("unexpected EOF in COPY data"));
     }
-    let bytes = data.as_slice();
     Ok(match field.ty {
-        Oid::BOOL if bytes.len() == 1 => ScalarValue::boolean(bytes[0] != 0),
-        Oid::INT2 => {
-            ScalarValue::smallint(i16::from_be_bytes(bytes.try_into().map_err(|_| invalid())?))
-        }
-        Oid::INT4 => {
-            ScalarValue::integer(i32::from_be_bytes(bytes.try_into().map_err(|_| invalid())?))
-        }
-        Oid::INT8 => {
-            ScalarValue::bigint(i64::from_be_bytes(bytes.try_into().map_err(|_| invalid())?))
-        }
-        Oid::FLOAT4 => {
-            ScalarValue::float(f32::from_be_bytes(bytes.try_into().map_err(|_| invalid())?))
-        }
-        Oid::FLOAT8 => {
-            ScalarValue::double(f64::from_be_bytes(bytes.try_into().map_err(|_| invalid())?))
-        }
         Oid::BYTEA => ScalarValue::binary(data.into()),
         Oid::NAME | Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR => {
             let data = if matches!(encoding, Encoding::Utf8 | Encoding::SqlAscii)

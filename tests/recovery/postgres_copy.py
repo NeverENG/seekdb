@@ -110,6 +110,22 @@ def check_binary(db):
     assert read(db, "COPY BINARY binary_rows TO STDOUT", 1) == payload
     assert read(db, "COPY (SELECT k,v,b FROM binary_rows) TO STDOUT (FORMAT binary)", 1) == payload
 
+    db.execute("CREATE TEMP TABLE fixed_rows (b bool, s int2, i int4, l int8, f float4, d float8)")
+    fixed = "COPY fixed_rows FROM STDIN (FORMAT binary)"
+    fields = [struct.pack("!" + fmt, value) for fmt, value in
+              zip("bhiqfd", (1, -123, -(2**31), 2**63 - 1, -0.5, 1.25))]
+    row = struct.pack("!h", len(fields))
+    for data in fields:
+        for size in (len(data) - 1, len(data) + 1):
+            prefix = header + row + struct.pack("!i", size)
+            rejected(db, fixed, prefix + bytes(size) + b"\xff\xff", "22P03")
+            if size:
+                rejected(db, fixed, prefix + bytes(size - 1), "22P04")
+        row += struct.pack("!i", len(data)) + data
+    wire = header + row + b"\xff\xff"
+    assert send(db, fixed, *(wire[i:i + 3] for i in range(0, len(wire), 3))) == 1
+    assert read(db, "COPY fixed_rows TO STDOUT (FORMAT binary)", 1) == wire
+
     db.execute("CREATE TEMP TABLE uuid_rows (k int PRIMARY KEY, id uuid)")
     load_uuid = "COPY uuid_rows FROM STDIN (FORMAT binary)"
     raw = bytes.fromhex("00112233445566778899aabbccddeeff")
