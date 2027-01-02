@@ -389,6 +389,56 @@ impl CatalogEdit<'_> {
         Ok(())
     }
 
+    // A stored call depends on the wrapper, not on functions used by omitted
+    // arguments. Follow parameter defaults and check the expanded expression.
+    fn check_definer_dependencies(&self, target: Oid) -> Result<(), Error> {
+        let read = self.writer().read;
+        let resolver = read.resolver();
+        let calls = |expr: &query::Expr| expr.called_functions().contains(&target);
+        let mut pending = vec![target];
+        let mut visited = std::collections::BTreeSet::new();
+        while let Some(oid) = pending.pop() {
+            if !visited.insert(oid) { continue; }
+            for dep in read.incoming(ObjectAddress::procedure(oid))? {
+                let requires_session = match dep.classid {
+                    class if class == Proc::DEF.oid => {
+                        let proc = read.require::<Proc>(dep.objid)?;
+                        if proc.proargdefaults.is_some()
+                            && resolver.function_program(&proc)?.0.defaults.iter().any(calls)
+                        {
+                            pending.push(proc.oid);
+                        }
+                        continue;
+                    }
+                    class if class == Constraint::DEF.oid => {
+                        let check = read.require::<Constraint>(dep.objid)?;
+                        check.contypid == Oid::INVALID
+                            && (oid == target || calls(&read.check_expression(&check)?.0))
+                    }
+                    class if class == DefaultExpr::DEF.oid => {
+                        let expr = read.require::<DefaultExpr>(dep.objid)?;
+                        let key = (i64::from(expr.adrelid) << 16) | expr.adnum;
+                        // Ordinary column defaults have a session at execution time.
+                        if read.require::<Attribute>(key)?.attgenerated.is_empty() { continue; }
+                        oid == target || calls(&resolver.generation_expression(expr.adrelid, expr.adbin.as_bytes())?)
+                    }
+                    class if class == Class::DEF.oid && oid != target => {
+                        let Some(index) = read.get::<IndexEntry>(dep.objid)? else {
+                            return Err(Error::UnsupportedConstraint);
+                        };
+                        let keys = read.index_parts(&index)?;
+                        keys.predicate.as_deref().is_some_and(calls) || keys.parts.iter().any(|part|
+                            matches!(part, crate::IndexPart::Expression(expr, _) if calls(&expr.value)))
+                    }
+                    class if class == Class::DEF.oid || class == TypeDefinition::DEF.oid => true,
+                    _ => false,
+                };
+                if requires_session { return Err(Error::UnsupportedConstraint); }
+            }
+        }
+        Ok(())
+    }
+
     pub fn alter_function(&self, oid: Oid, change: FunctionChange<'_>) -> Result<(), Error> {
         self.lock_procedure(oid, ObjectLockMode::AccessExclusive)?;
         let w = self.writer();
@@ -511,9 +561,6 @@ impl CatalogEdit<'_> {
                 w.change(Some(&old), Some(&next))?;
             }
             FunctionChange::Security(definer) => {
-                if old.prolang == Proc::SQL && old.prosqlbody.is_some() {
-                    return Err(Error::UnsupportedRoutineSecurity);
-                }
                 if old.prorettype != Oid::TRIGGER
                     && old.prolang != Proc::SQL
                     && old.prolang != Proc::PLPGSQL
@@ -521,6 +568,13 @@ impl CatalogEdit<'_> {
                     return Err(Error::WrongObjectType);
                 }
                 if old.prosecdef == i64::from(definer) { return Ok(()); }
+                // A stored expression index or CHECK cannot switch roles in its
+                // standalone evaluator. Keep the existing plan valid on failure.
+                if definer && old.prosqlbody.is_some()
+                    && matches!(self.resolver().function_program(&old)?.0.body, query::FunctionBody::Expression(_))
+                {
+                    self.check_definer_dependencies(oid)?;
+                }
                 next.prosecdef = definer.into();
                 w.change(Some(&old), Some(&next))?;
             }

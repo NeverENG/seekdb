@@ -156,6 +156,19 @@ impl Session {
         checks: &RefCell<DeferredChecks>,
     ) -> error::Result<ScalarValue> {
         let resolver = access.resolver()?;
+        // A SQL-standard RETURN expression already has bound OIDs. Check
+        // its calls as the effective role and evaluate it without reparsing.
+        if let query::FunctionBody::Expression(body) = &block.definition.body {
+            for oid in body.called_functions() {
+                resolver.require_execute(oid)?;
+            }
+            let columns = (1..=args.len() as u64).collect::<Vec<_>>();
+            let expression = plan_builder::build_session_expression(body, &columns)
+                .map_err(|_| sql_error::unsupported())?;
+            return functions::Calls::new(self, access)
+                .with_checks(checks)
+                .evaluate(|eval| Ok(expression.evaluate_with_context(args, eval)?));
+        }
         let result_type = &block.definition.result;
         let result_layout = sql_spi::RecordLayouts::capture([result_type], |oid| {
             Ok(resolver.composite_slots(oid)?)

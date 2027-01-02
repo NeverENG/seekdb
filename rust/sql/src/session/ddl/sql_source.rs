@@ -174,13 +174,15 @@ impl Session {
         pending: Option<&mut crate::rows::DeferredChecks>,
         settings: &crate::session::functions::AttemptSettings,
     ) -> error::Result<ScalarValue> {
-        Self::with_routine_depth(&self.sql_source_depth, || {
+        self.with_sql_function(access, oid, |access, mut block| {
             let owner = access.owner.ok_or_else(sql_error::unsupported)?;
             let resolver = access.resolver()?;
-            let mut block = resolver.block_function(oid)?;
             if types != Default::default() {
                 std::sync::Arc::make_mut(&mut block.definition)
                     .specialize(types, |oid| resolver.function_type(oid))?;
+            }
+            if matches!(block.definition.body, query::FunctionBody::Expression(_)) {
+                return self.run_sql_body(access, &block, args, &[], pending, settings);
             }
             // BEGIN ATOMIC has an analyzed body. Its reconstructed statement
             // follows the existing SQL utility path, including VOID results.
@@ -403,6 +405,32 @@ impl Session {
             Ok(ScalarValue::NULL)
         })
     }
+
+    fn with_sql_function(
+        &self,
+        outer: &Access<'_>,
+        oid: Oid,
+        run: impl FnOnce(&Access<'_>, catalog::BlockFunction) -> error::Result<ScalarValue>,
+    ) -> error::Result<ScalarValue> {
+        Self::with_routine_depth(&self.sql_source_depth, || {
+            let mut block = outer.resolver()?.block_function(oid)?;
+            // A single analyzed SELECT must use the query executor even for
+            // a definer. The command executor only returns its first row.
+            if block.definer && matches!(&block.definition.body,
+                query::FunctionBody::SqlQuery { select: Some(select), .. } if select.preceding.is_empty())
+            {
+                let tx = outer.owner.ok_or_else(sql_error::unsupported)?;
+                return self.with_routine_role(tx, block.role, true, || {
+                    let access = Access { reads: outer.reads, ..self.access_for(Some(tx), None)? };
+                    // The role guard is already active. Skip the script's second role switch.
+                    block.definer = false;
+                    run(&access, block)
+                });
+            }
+            run(outer, block)
+        })
+    }
+
     pub(super) fn with_routine_depth<T>(
         counter: &std::cell::Cell<usize>,
         run: impl FnOnce() -> error::Result<T>,

@@ -69,9 +69,120 @@ ALTER TABLE atomic_in RENAME COLUMN n TO qty;
 SELECT sync_atomic();
 SELECT id, amount, price FROM atomic_out ORDER BY id;
 CREATE FUNCTION atomic_expr(v int) RETURNS int LANGUAGE sql RETURN v + 1;
---error 0A000
 ALTER FUNCTION atomic_expr(int) SECURITY DEFINER;
 SELECT pg_get_functiondef('atomic_expr(int)'::regprocedure);
+SELECT atomic_expr(6);
+ALTER FUNCTION atomic_expr(int) SECURITY INVOKER;
+SELECT pg_get_functiondef('atomic_expr(int)'::regprocedure);
+
+CREATE ROLE routine_author;
+CREATE ROLE routine_reader;
+CREATE SCHEMA accounts AUTHORIZATION routine_author;
+GRANT USAGE ON SCHEMA accounts TO routine_reader;
+SET ROLE routine_author;
+CREATE TABLE accounts.balance(amount int);
+INSERT INTO accounts.balance VALUES (42), (12);
+CREATE FUNCTION accounts.actor() RETURNS name LANGUAGE sql RETURN current_user;
+--delimiter //
+CREATE FUNCTION accounts.share(parts int) RETURNS int LANGUAGE sql BEGIN ATOMIC
+  SELECT amount / parts FROM accounts.balance WHERE amount=42;
+END//
+CREATE FUNCTION accounts.amounts() RETURNS SETOF int LANGUAGE sql BEGIN ATOMIC
+  SELECT amount FROM accounts.balance;
+END//
+--delimiter ;
+RESET ROLE;
+
+CREATE TEMP VIEW bound_routines AS
+  SELECT p.oid, p.proargtypes::text AS args, p.prorettype, p.prosqlbody::text AS body,
+         d.refclassid, d.refobjid, d.refobjsubid, d.deptype
+    FROM pg_proc p JOIN pg_depend d ON d.classid='pg_proc'::regclass AND d.objid=p.oid
+   WHERE p.pronamespace='accounts'::regnamespace;
+CREATE TEMP TABLE original_bindings AS SELECT * FROM bound_routines;
+CREATE TEMP VIEW binding_changes AS
+  (SELECT * FROM bound_routines EXCEPT ALL SELECT * FROM original_bindings)
+  UNION ALL
+  (SELECT * FROM original_bindings EXCEPT ALL SELECT * FROM bound_routines);
+SET ROLE routine_reader;
+PREPARE who AS SELECT current_user AS caller, accounts.actor() AS effective;
+EXECUTE who;
+--error 42501
+SELECT accounts.share(2);
+--error 42501
+ALTER FUNCTION accounts.share(int) SECURITY DEFINER;
+RESET ROLE;
+SET ROLE routine_author;
+ALTER FUNCTION accounts.actor() SECURITY DEFINER;
+ALTER FUNCTION accounts.share(int) SECURITY DEFINER;
+ALTER FUNCTION accounts.amounts() SECURITY DEFINER;
+RESET ROLE;
+SELECT count(*) AS changed_in_definer FROM binding_changes;
+SET ROLE routine_reader;
+EXECUTE who;
+SELECT * FROM accounts.amounts() AS value ORDER BY value;
+SELECT accounts.share(2) AS half, current_user AS after_success;
+--error 22012
+SELECT accounts.share(0);
+SELECT current_user AS after_failure;
+--error 42501
+SELECT amount FROM accounts.balance;
+--error 42501
+ALTER FUNCTION accounts.actor() SECURITY INVOKER;
+RESET ROLE;
+SET ROLE routine_author;
+REVOKE EXECUTE ON FUNCTION accounts.share(int) FROM PUBLIC;
+RESET ROLE;
+SET ROLE routine_reader;
+--error 42501
+SELECT accounts.share(2);
+RESET ROLE;
+SET ROLE routine_author;
+GRANT EXECUTE ON FUNCTION accounts.share(int) TO routine_reader;
+ALTER FUNCTION accounts.actor() SECURITY INVOKER;
+ALTER FUNCTION accounts.share(int) SECURITY INVOKER;
+ALTER FUNCTION accounts.amounts() SECURITY INVOKER;
+RESET ROLE;
+SELECT count(*) AS changed_in_invoker FROM binding_changes;
+SET ROLE routine_reader;
+EXECUTE who;
+DEALLOCATE who;
+--error 42501
+SELECT * FROM accounts.amounts();
+--error 42501
+SELECT accounts.share(2);
+RESET ROLE;
+--error 2BP01
+DROP TABLE accounts.balance;
+DROP VIEW binding_changes, bound_routines;
+DROP TABLE original_bindings;
+DROP FUNCTION accounts.share(int), accounts.actor(), accounts.amounts();
+DROP TABLE accounts.balance;
+DROP SCHEMA accounts;
+DROP ROLE routine_reader, routine_author;
+
+-- An omitted argument can call a function from a standalone expression.
+ALTER FUNCTION atomic_expr(int) IMMUTABLE;
+CREATE FUNCTION adjusted(v int DEFAULT atomic_expr(4)) RETURNS int LANGUAGE sql IMMUTABLE RETURN v;
+CREATE TABLE supplied(n int CHECK (adjusted(n)>0));
+CREATE TABLE derived(n int, total int GENERATED ALWAYS AS (n+adjusted()) STORED);
+--error 0A000
+ALTER FUNCTION atomic_expr(int) SECURITY DEFINER;
+INSERT INTO derived(n) VALUES (2);
+SELECT total FROM derived;
+DROP TABLE derived;
+CREATE INDEX omitted ON supplied(adjusted());
+--error 0A000
+ALTER FUNCTION atomic_expr(int) SECURITY DEFINER;
+DROP INDEX omitted;
+-- The remaining CHECK supplies its argument and never calls atomic_expr.
+ALTER FUNCTION atomic_expr(int) SECURITY DEFINER;
+--kill
+--start
+INSERT INTO supplied VALUES (7);
+SELECT n, adjusted() AS default_value FROM supplied;
+DROP TABLE supplied;
+DROP FUNCTION adjusted(int);
+ALTER FUNCTION atomic_expr(int) SECURITY INVOKER;
 
 CREATE TABLE quoted_dep(n int);
 INSERT INTO quoted_dep VALUES (3);

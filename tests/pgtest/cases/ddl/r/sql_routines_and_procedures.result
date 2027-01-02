@@ -32,8 +32,38 @@ pg_get_functiondef
 CREATE OR REPLACE FUNCTION public.atomic_expr(v integer)
  RETURNS integer
  LANGUAGE sql
+ SECURITY DEFINER
 RETURN (v + 1)
 
+atomic_expr
+7
+pg_get_functiondef
+CREATE OR REPLACE FUNCTION public.atomic_expr(v integer)
+ RETURNS integer
+ LANGUAGE sql
+RETURN (v + 1)
+
+caller	effective
+routine_reader	routine_reader
+changed_in_definer
+0
+caller	effective
+routine_reader	routine_author
+value
+12
+42
+half	after_success
+21	routine_reader
+after_failure
+routine_reader
+changed_in_invoker
+0
+caller	effective
+routine_reader	routine_reader
+total
+7
+n	default_value
+7	5
 def_v1
 1
 def_v2

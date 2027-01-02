@@ -177,23 +177,36 @@ impl Resolver<'_, '_> {
     pub fn block_function(self, oid: Oid) -> Result<BlockFunction> {
         self.require_execute(oid)?;
         let proc = self.reader.require::<Proc>(oid)?;
-        let definition = self.load_function(proc.clone())?;
-        if matches!(definition.body, query::FunctionBody::Expression(_)) && !definition.uses_block() {
+        let definition = if proc.prosqlbody.is_some() {
+            self.function_program(&proc)?.0
+        } else {
+            self.load_function(proc.clone())?
+        };
+        if proc.prosecdef == 0 && !definition.uses_block()
+            && matches!(definition.body, query::FunctionBody::Expression(_))
+        {
             return Err(Error::InvalidCatalog);
         }
         let config = proc.function_settings()?;
+        // Render stored references with explicit schemas before switching roles.
+        // In particular $user can expand to a different schema in the callee.
+        let renderer = if proc.prosecdef != 0 && proc.prosqlbody.is_some() {
+            self.with_search_path(SearchPath::empty())
+        } else {
+            self
+        };
         let source = match &definition.body {
             query::FunctionBody::SqlQuery {
                 insert: Some(insert),
                 ..
-            } => self.atomic_insert(insert, &definition.args, None)?,
+            } => renderer.atomic_insert(insert, &definition.args, None)?,
             query::FunctionBody::SqlQuery { updates, .. } if !updates.is_empty() => {
-                self.atomic_statement(updates)?
+                renderer.atomic_statement(updates)?
             }
             query::FunctionBody::SqlQuery {
                 select: Some(select),
                 ..
-            } => self.atomic_select(select, &definition.args, false)?,
+            } => renderer.atomic_select(select, &definition.args, false)?,
             _ => proc.prosrc.clone(),
         };
         Ok(BlockFunction {
@@ -209,7 +222,21 @@ impl Resolver<'_, '_> {
     }
 
     pub(crate) fn load_function(self, p: Proc) -> Result<Arc<SqlFunction>> {
-        Ok(self.function_definition(p)?.0)
+        let mut function = self.function_program(&p)?.0;
+        // Callers must cross a session boundary to apply SET or change role.
+        // Leave the stored expression intact for invocation and deparsing.
+        if p.prolang == Proc::SQL && (p.prosecdef != 0 || p.proconfig.is_some())
+            && matches!(function.body, query::FunctionBody::Expression(_))
+        {
+            Arc::make_mut(&mut function).body = query::FunctionBody::SqlQuery {
+                result: p.prorettype,
+                outputs: Vec::new(),
+                updates: Vec::new(),
+                select: None,
+                insert: None,
+            };
+        }
+        Ok(function)
     }
 
     pub(super) fn parameter_defaults(self, p: &Proc) -> Result<(Vec<query::Expr>, query::codec::References)> {
@@ -317,20 +344,6 @@ impl Resolver<'_, '_> {
             && (p.prolang != Proc::PLPGSQL || !body.valid_pl_outputs(&args, p.proretset != 0) || !notices.is_empty())
         {
             return Err(Error::InvalidCatalog);
-        }
-        // ALTER FUNCTION SET can turn a previously inlined quoted expression
-        // into a session-dependent call. RESET can reuse its stored expression.
-        if (p.proconfig.is_some() || (p.prosecdef != 0 && p.prosqlbody.is_none()))
-            && p.prolang == Proc::SQL
-            && matches!(body, query::FunctionBody::Expression(_))
-        {
-            body = query::FunctionBody::SqlQuery {
-                result: p.prorettype,
-                outputs: Vec::new(),
-                updates: Vec::new(),
-                select: None,
-                insert: None,
-            };
         }
         // Named result types follow the relation's current live attributes.
         if let query::FunctionBody::Block { result, outputs, .. }
