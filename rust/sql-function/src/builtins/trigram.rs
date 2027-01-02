@@ -22,14 +22,18 @@ const ALPHABET: u16 = 37;
 
 pub(crate) fn trigram_similarity(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
     // Only reorder multi-chunk scans. An empty set can skip the longer input entirely.
-    let len = |i| {
+    let bytes = |i| {
         call.value(i)?
             .as_bytes()?
-            .map(<[u8]>::len)
             .ok_or(FunctionError::TypeMismatch)
     };
-    let left_len = len(0)?;
-    let (first, second) = if left_len > TRIGRAM_CHUNK_SIZE && len(1)? < left_len {
+    let a = bytes(0)?;
+    let b = if a.len() > TRIGRAM_CHUNK_SIZE {
+        Some(bytes(1)?)
+    } else {
+        None
+    };
+    let (first, second) = if b.is_some_and(|s| s.len() < a.len()) {
         (1, 0)
     } else {
         (0, 1)
@@ -39,10 +43,30 @@ pub(crate) fn trigram_similarity(call: &FunctionCall<'_>) -> Result<ScalarValue,
     if left.len() == 0 {
         return Ok(ScalarValue::float(0.0));
     }
+    // Identical bytes imply identical decoded text only for matching types.
+    // Empty sets have already returned zero. Preserve cancellation on long prefixes.
+    if let Some(b) = b.filter(|s| s.len() == a.len()) {
+        if call.argument_type(0)? == call.argument_type(1)? && same_document(call, a, b)? {
+            return Ok(ScalarValue::float(1.0));
+        }
+    }
     let right = input_trigrams(call, cache, second)?;
     let common = left.intersection(&right);
     let union = left.len() + right.len() - common;
     Ok(ScalarValue::float(common as f32 / union as f32))
+}
+
+fn same_document(call: &FunctionCall<'_>, a: &[u8], b: &[u8]) -> Result<bool, FunctionError> {
+    for (left, right) in a
+        .chunks(TRIGRAM_CHUNK_SIZE)
+        .zip(b.chunks(TRIGRAM_CHUNK_SIZE))
+    {
+        call.context().control.check()?;
+        if left != right {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Scoped to one execution. Only the first eligible value per argument

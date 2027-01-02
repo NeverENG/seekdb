@@ -84,6 +84,9 @@ SELECT similarity('z','0') AS letter_digit, similarity('999','99') AS repeated_d
 SELECT similarity('a海洋b' COLLATE "C",'ab') AS c_score,
        similarity('a海洋b' COLLATE pg_unicode_fast,'ab') AS unicode_score,
        similarity('a海洋b','a b' COLLATE pg_unicode_fast) AS separated_words;
+SELECT similarity(repeat('abc',2000),repeat('abc',2000)) AS same_document,
+       similarity(repeat('-',5000),repeat('-',5000)) AS same_gap,
+       similarity(repeat('-',5000) || 'x',repeat('-',5000) || 'y') AS distinct_tail;
 SELECT similarity(repeat('a',4096) || 'bc','aaabc') AS long_word,
        similarity('x' || repeat('-',8192) || 'y','x y') AS long_gap,
        similarity('a b',repeat('a',4095) || 'éB') AS split_utf8;
