@@ -404,7 +404,7 @@ impl CatalogEdit<'_> {
                     class if class == Proc::DEF.oid => {
                         let proc = read.require::<Proc>(dep.objid)?;
                         if proc.proargdefaults.is_some()
-                            && resolver.function_program(&proc)?.0.defaults.iter().any(calls)
+                            && resolver.parameter_defaults(&proc)?.0.iter().any(calls)
                         {
                             pending.push(proc.oid);
                         }
