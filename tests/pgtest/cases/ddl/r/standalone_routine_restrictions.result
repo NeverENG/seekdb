@@ -1,3 +1,45 @@
+QUERY PLAN
+Index Scan using ledger_ix on ledger
+  Index Cond: (checked_key(n) = 2)
+n
+2
+n
+7
+n
+n
+n
+8
+n
+QUERY PLAN
+Seq Scan on ledger
+  Filter: (checked_key(n) = 8)
+n
+8
+n
+8
+9
+QUERY PLAN
+Index Scan using ledger_ix on ledger
+  Index Cond: (checked_key(n) = 8)
+n
+8
+n	ratio_key
+8	16
+9	18
+NULL	NULL
+NULL	NULL
+key_value	caller_value
+16	10
+n
+8
+n
+8
+unindexed_value
+10
+t
+blue
+written
+3
 a	color	b	c	c_type	d
 7	red	3	40000	integer	{6}
 k

@@ -137,6 +137,9 @@ pub enum FunctionBody {
         outputs: Vec<(String, Oid)>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         bindings: Vec<PlOutput>,
+        /// Optional row-local evaluation for an index key. The last step returns its value.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        index_steps: Vec<Expr>,
     },
 }
 
@@ -176,7 +179,7 @@ pub struct AtomicUpdate {
 
 impl FunctionBody {
     pub fn valid_pl_outputs(&self, args: &[SqlType], returns_set: bool) -> bool {
-        let Self::Block { result, outputs, bindings } = self else { return false };
+        let Self::Block { result, outputs, bindings, .. } = self else { return false };
         if !bindings.is_empty() {
             if bindings.len() != outputs.len() || bindings.windows(2).any(|w| w[0].position >= w[1].position) {
                 return false;
@@ -456,6 +459,20 @@ impl crate::Expr {
             }
         }
         self.any_child(Self::requires_session_routine)
+    }
+
+    /// Only a direct PL call with column arguments can use a stored index program.
+    pub fn index_steps(&self) -> Option<(&Expr, &[Expr])> {
+        let Self::Call { function: Function::Sql { operator: None, .. }, operands, sql: Some(def), .. } = self else {
+            return None;
+        };
+        let FunctionBody::Block { index_steps, .. } = &def.body else { return None };
+        if def.volatility != Volatility::Immutable || operands.is_empty()
+            || !operands.iter().all(|arg| matches!(arg, Self::Column(_)))
+        {
+            return None;
+        }
+        index_steps.split_last()
     }
 
     pub fn contains_set_returning_call(&self) -> bool {

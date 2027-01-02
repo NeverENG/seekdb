@@ -406,6 +406,24 @@ impl Program {
         let Action::Return(Some(expr)) = &last.action else {
             return None;
         };
+        if let [Statement { action: Action::Perform(_), .. }, ..] = prior {
+            // The row evaluator has inputs but no PL variables such as FOUND.
+            for slot in 0..self.inputs {
+                let name = self.namespace.parameter_name(slot)?;
+                if self.namespace.lookup(last.scope, None, name) != Some(slot)
+                    || self.namespace.lookup(last.scope, None, &format!("${}", slot + 1)) != Some(slot)
+                {
+                    return None;
+                }
+            }
+            let mut steps = Vec::with_capacity(self.root.body.len());
+            for statement in prior {
+                let Action::Perform(sql) = &statement.action else { return None };
+                steps.push(sql.clone());
+            }
+            steps.push(expr.sql.clone());
+            return Some(sql_spi::Projection::IndexSteps(steps));
+        }
         let mut assertions = Vec::new();
         let mut notices = Vec::new();
         for statement in prior {

@@ -750,13 +750,49 @@ impl Session {
             }))
         } else if handler.is_some() {
             let mut stored = None;
-            if let Some(sql_spi::Projection::Scalar {
-                sql, assertions: checks, notices: messages,
-            }) = offered.filter(|_| {
+            let offered = offered.filter(|_| {
                 !procedure && outputs.is_empty() && !body.returns_set && !polymorphic_block
                     && !result.is_domain() && result.oid() != Oid::RECORD
                     && (!result.is_composite() || volatility == Volatility::Immutable)
-            }) {
+            });
+            let mut index_steps = Vec::new();
+            if let Some(sql_spi::Projection::IndexSteps(queries)) = &offered {
+                if !has_defaults && args.iter().chain([result]).all(index_type) {
+                    // PERFORM discards its value without coercing it to the return type.
+                    let bind = |sql: &[u8], returning: bool| -> error::Result<Option<query::Expr>> {
+                        let settings = Session::compile_settings_for(env.settings());
+                        let mut parsed = parser::parse(sql, crate::statement::postgres_mode(settings),
+                            parser::ParseMode::Sql, stack()).map_err(|_| sql_error::syntax())?;
+                        let Some(node) = parsed.sql_function_body(&aliases) else { return Ok(None) };
+                        if node.find_column_reference(|path| path.len() > 1).is_some() {
+                            return Ok(None);
+                        }
+                        let step = if returning {
+                            bind_assignment(scope.clone(), node, result.clone())?
+                        } else {
+                            binding::bind_table_expression(node, scope.clone(), name.table.as_bytes(),
+                                settings.binding(name.schema.as_bytes(), false), &binding::state::Binder::simple(resolver))?
+                        };
+                        Ok((step.is_immutable() && index_step(&step)).then_some(step))
+                    };
+                    for (i, sql) in queries.iter().enumerate() {
+                        match bind(sql, i + 1 == queries.len()) {
+                            Ok(Some(step)) => { index_steps.push(step); continue; }
+                            // PL defers binding to invocation. A statement that's not a
+                            // scalar row expression must still work in the language handler.
+                            Ok(None) => (),
+                            Err(error) if deferred_binding(&error) || Diagnostic::from_error(&error)
+                                .is_some_and(|d| d.state.code().starts_with("42")) => (),
+                            Err(error) => return Err(error),
+                        }
+                        index_steps.clear();
+                        break;
+                    }
+                }
+            }
+            if let Some(sql_spi::Projection::Scalar {
+                sql, assertions: checks, notices: messages,
+            }) = offered {
                 let bind = || -> error::Result<Option<_>> {
                     let Some(expr) = projection(&sql, result)? else { return Ok(None) };
                     if calls_user_function(&expr) { return Ok(None); }
@@ -792,7 +828,7 @@ impl Session {
             match stored {
                 Some(body) => body,
                 None if result.record_element().is_some() => return Err(sql_error::unsupported()),
-                None => query::FunctionBody::Block { result: result.oid(), outputs, bindings },
+                None => query::FunctionBody::Block { result: result.oid(), outputs, bindings, index_steps },
             }
         } else if let Some(bound) = bound_body { bound } else if polymorphic_sql {
             // A polymorphic SQL body can only be analyzed once the call
@@ -1150,6 +1186,28 @@ fn parameter_scope(
         columns,
     };
     Ok((scope, aliases))
+}
+
+fn index_type(ty: &SqlType) -> bool {
+    matches!(ty.builtin(), Some(Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::BOOL | Oid::TEXT))
+}
+
+fn index_step(expr: &query::Expr) -> bool {
+    use query::{Expr, Function};
+    use sql_types::postgres::routines::Implementation;
+    match expr {
+        Expr::Null => return true,
+        Expr::Column(_) | Expr::SignedInteger { .. } | Expr::Literal(_) | Expr::Boolean(_)
+        | Expr::Predicate(_) | Expr::Coalesce { .. } | Expr::Case(_) => (),
+        Expr::Call { function, sql: None, .. } => match function {
+            Function::Procedure(proc) if proc.operator.is_none_or(|op| op < Oid::FIRST_USER)
+                && matches!(function.implementation(), Some(Implementation::Builtin)) => (),
+            Function::Cast | Function::AssignmentCast | Function::CatalogCast { .. } => (),
+            _ => return false,
+        },
+        _ => return false,
+    }
+    expr.sql_type().as_ref().is_some_and(index_type) && !expr.any_child(|child| !index_step(child))
 }
 
 fn calls_user_function(expr: &query::Expr) -> bool {

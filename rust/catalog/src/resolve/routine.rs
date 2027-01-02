@@ -57,7 +57,7 @@ impl Proc {
         match language {
             Self::SQL => body.sql_type().is_some(),
             Self::PLPGSQL => matches!(body,
-                query::FunctionBody::Block { result: Oid::VOID, outputs, bindings }
+                query::FunctionBody::Block { result: Oid::VOID, outputs, bindings, .. }
                     if outputs.is_empty() && bindings.is_empty()),
             _ => false,
         }
@@ -181,7 +181,16 @@ impl Resolver<'_, '_> {
         if matches!(definition.body, query::FunctionBody::Expression(_)) && !definition.uses_block() {
             return Err(Error::InvalidCatalog);
         }
-        let config = proc.function_settings()?;
+        let mut config = proc.function_settings()?;
+        // PL rebinds each statement on entry. A caller's schema must not
+        // shadow the built-ins captured by an immutable key expression.
+        if definition.volatility == sql_types::postgres::routines::Volatility::Immutable
+            && matches!(&definition.body, query::FunctionBody::Block { index_steps, .. } if !index_steps.is_empty())
+            && self.path.lookup("").next() != Some("pg_catalog")
+            && self.reader.uses_index_program(oid)?
+        {
+            config.push("search_path=pg_catalog".into());
+        }
         let source = match &definition.body {
             query::FunctionBody::SqlQuery {
                 insert: Some(insert),
@@ -317,6 +326,11 @@ impl Resolver<'_, '_> {
             && (p.prolang != Proc::PLPGSQL || !body.valid_pl_outputs(&args, p.proretset != 0) || !notices.is_empty())
         {
             return Err(Error::InvalidCatalog);
+        }
+        if p.proconfig.is_some() || p.prosecdef != 0 {
+            if let query::FunctionBody::Block { index_steps, .. } = &mut body {
+                index_steps.clear();
+            }
         }
         // ALTER FUNCTION SET can turn a previously inlined quoted expression
         // into a session-dependent call. RESET can reuse its stored expression.

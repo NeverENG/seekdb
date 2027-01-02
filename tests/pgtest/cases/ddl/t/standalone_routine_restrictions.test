@@ -11,8 +11,137 @@ END $$//
 CREATE FUNCTION wrapped_key(n int) RETURNS int IMMUTABLE LANGUAGE sql AS 'SELECT checked_key(n)';
 CREATE FUNCTION looked_up(x int) RETURNS int IMMUTABLE LANGUAGE sql AS 'SELECT n FROM ledger WHERE n = x';
 
---error 0A000
 CREATE INDEX ledger_ix ON ledger (checked_key(n));
+SET enable_seqscan=off;
+SET enable_bitmapscan=off;
+EXPLAIN (COSTS OFF) SELECT n FROM ledger WHERE checked_key(n)=2;
+SELECT n FROM ledger WHERE checked_key(n)=2;
+INSERT INTO ledger VALUES (7), (9);
+SELECT n FROM ledger WHERE checked_key(n)=7;
+UPDATE ledger SET n=8 WHERE n=7;
+DELETE FROM ledger WHERE n=2;
+SELECT n FROM ledger WHERE checked_key(n)=7;
+SELECT n FROM ledger WHERE checked_key(n)=2;
+SELECT n FROM ledger WHERE checked_key(n)=8;
+-- A discarded PERFORM must still fail and undo all rows of the statement.
+--error 22003
+INSERT INTO ledger VALUES (10), (2147483647);
+SELECT n FROM ledger WHERE checked_key(n)=10;
+SET enable_seqscan=on;
+SET enable_indexscan=off;
+EXPLAIN (COSTS OFF) SELECT n FROM ledger WHERE checked_key(n)=8;
+SELECT n FROM ledger WHERE checked_key(n)=8;
+SELECT n FROM ledger ORDER BY n;
+RESET enable_indexscan;
+REINDEX INDEX ledger_ix;
+--kill
+--start
+SET enable_seqscan=off;
+SET enable_bitmapscan=off;
+EXPLAIN (COSTS OFF) SELECT n FROM ledger WHERE checked_key(n)=8;
+SELECT n FROM ledger WHERE checked_key(n)=8;
+--error 2BP01
+ALTER FUNCTION checked_key(int) STRICT;
+--error 2BP01
+ALTER FUNCTION checked_key(int) STABLE;
+--error 2BP01
+ALTER FUNCTION checked_key(int) SECURITY DEFINER;
+--error 2BP01
+CREATE OR REPLACE FUNCTION checked_key(n int) RETURNS int IMMUTABLE LANGUAGE sql AS 'SELECT n+1';
+DROP INDEX ledger_ix;
+RESET enable_seqscan;
+RESET enable_bitmapscan;
+
+--delimiter //
+CREATE FUNCTION ratio_key(n int) RETURNS int IMMUTABLE STRICT LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM n + 1;
+  PERFORM 100 / coalesce(n,0);
+  RETURN n * 2;
+END $$//
+CREATE FUNCTION tag_key(t text) RETURNS text IMMUTABLE STRICT LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM length(t);
+  RETURN lower(btrim(t));
+END $$//
+CREATE FUNCTION reads_table(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM 1 FROM ledger;
+  RETURN n;
+END $$//
+CREATE FUNCTION reads_clock(n int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM now();
+  RETURN n;
+END $$//
+--delimiter ;
+INSERT INTO ledger VALUES (0), (NULL);
+--error 22012
+CREATE INDEX ratio_ix ON ledger (ratio_key(n));
+DELETE FROM ledger WHERE n=0;
+CREATE UNIQUE INDEX ratio_ix ON ledger (ratio_key(n));
+--error 22012
+UPDATE ledger SET n=0 WHERE n=8;
+--error 23505
+INSERT INTO ledger VALUES (8);
+INSERT INTO ledger VALUES (NULL);
+SELECT n,ratio_key(n) FROM ledger ORDER BY n NULLS LAST;
+-- The caller's multiplication operator must not change a stored key.
+BEGIN;
+CREATE SCHEMA app;
+CREATE FUNCTION app.product(a int,b int) RETURNS int IMMUTABLE LANGUAGE sql AS 'SELECT a+b';
+CREATE OPERATOR app.* (LEFTARG=int, RIGHTARG=int, FUNCTION=app.product);
+SET search_path=app,pg_catalog,public;
+SELECT ratio_key(8) AS key_value, 8 * 2 AS caller_value;
+SET enable_seqscan=off;
+SET enable_bitmapscan=off;
+SELECT n FROM ledger WHERE ratio_key(n)=16;
+SET enable_seqscan=on;
+SET enable_indexscan=off;
+SELECT n FROM ledger WHERE ratio_key(n)=16;
+DROP INDEX ratio_ix;
+SELECT ratio_key(8) AS unindexed_value;
+ROLLBACK;
+DROP INDEX ratio_ix;
+--error 0A000
+CREATE INDEX ledger_bad ON ledger (reads_table(n));
+--error 0A000
+CREATE INDEX ledger_bad ON ledger (reads_clock(n));
+DROP FUNCTION reads_table(int), reads_clock(int), ratio_key(int);
+
+CREATE TABLE tags(t text);
+INSERT INTO tags VALUES (' Blue ');
+CREATE UNIQUE INDEX tag_ix ON tags (tag_key(t));
+--error 23505
+INSERT INTO tags VALUES ('BLUE');
+INSERT INTO tags VALUES ('green');
+SELECT tag_key(t) AS t FROM tags WHERE tag_key(t)='blue';
+-- Recheck permissions when entering the stored program after REVOKE.
+BEGIN;
+CREATE ROLE tag_writer;
+GRANT CREATE ON SCHEMA public TO tag_writer;
+ALTER TABLE tags OWNER TO tag_writer;
+REVOKE EXECUTE ON FUNCTION pg_catalog.length(text) FROM PUBLIC;
+SET ROLE tag_writer;
+SAVEPOINT missing_length;
+--error 42501
+INSERT INTO tags VALUES ('red');
+ROLLBACK TO missing_length;
+--error 42501
+REINDEX INDEX tag_ix;
+ROLLBACK TO missing_length;
+--error 42501
+CREATE INDEX other_tags ON tags(tag_key(t));
+ROLLBACK TO missing_length;
+RESET ROLE;
+GRANT EXECUTE ON FUNCTION pg_catalog.length(text) TO tag_writer;
+SET ROLE tag_writer;
+INSERT INTO tags VALUES ('red');
+SELECT count(*) AS written FROM tags;
+ROLLBACK;
+DROP TABLE tags;
+DROP FUNCTION tag_key(text);
+
 --error 0A000
 CREATE INDEX ledger_ix ON ledger ((n + checked_key(0)));
 --error 0A000
@@ -32,6 +161,9 @@ CREATE TABLE check_bad(n int CHECK (wrapped_key(n) > 0));
 
 CREATE INDEX ledger_const ON ledger (n) WHERE checked_key(2) > 0;
 DROP INDEX ledger_const;
+ALTER FUNCTION checked_key(int) STABLE;
+--error 42P17
+CREATE INDEX ledger_ix ON ledger (checked_key(n));
 ALTER FUNCTION checked_key(int) VOLATILE;
 --error 42P17
 CREATE INDEX ledger_ix ON ledger (checked_key(n));

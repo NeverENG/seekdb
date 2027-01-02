@@ -264,6 +264,7 @@ impl CatalogEdit<'_> {
                     }
                 }
             }
+            self.check_index_program(&old)?;
             // A stored expression must still be evaluable without a session
             // after replacing its function under the same OID.
             if needs_session {
@@ -370,6 +371,17 @@ impl CatalogEdit<'_> {
         Ok(())
     }
 
+    // A different block or invocation policy can leave old keys inconsistent
+    // with new writes. Restrict only indexes that actually use this program.
+    fn check_index_program(&self, old: &Proc) -> Result<(), Error> {
+        if old.prolang == Proc::PLPGSQL && old.provolatile == Volatility::Immutable
+            && self.writer().read.uses_index_program(old.oid)?
+        {
+            return Err(Error::DependentObjects);
+        }
+        Ok(())
+    }
+
     fn check_session_dependencies(&self, oid: Oid, language: Oid) -> Result<(), Error> {
         let w = self.writer();
         for dep in w.read.incoming(ObjectAddress::procedure(oid))? {
@@ -416,6 +428,7 @@ impl CatalogEdit<'_> {
                     return Err(Error::RelationPermission("schema", ns.nspname));
                 }
                 self.check_function_destination(&old, name, old.pronamespace)?;
+                self.check_index_program(&old)?;
                 next.proname = name.into();
                 w.change(Some(&old), Some(&next))?;
             }
@@ -478,12 +491,14 @@ impl CatalogEdit<'_> {
             }
             FunctionChange::Volatility(volatility) => {
                 if old.provolatile == volatility { return Ok(()); }
+                self.check_index_program(&old)?;
                 next.provolatile = volatility;
                 w.change(Some(&old), Some(&next))?;
             }
             FunctionChange::Strict(strict) => {
                 if old.prolang == Proc::WASM && !strict { return Err(Error::UnsupportedConstraint); }
                 if old.proisstrict == i64::from(strict) { return Ok(()); }
+                self.check_index_program(&old)?;
                 next.proisstrict = strict.into();
                 w.change(Some(&old), Some(&next))?;
             }
@@ -521,6 +536,7 @@ impl CatalogEdit<'_> {
                     return Err(Error::WrongObjectType);
                 }
                 if old.prosecdef == i64::from(definer) { return Ok(()); }
+                self.check_index_program(&old)?;
                 next.prosecdef = definer.into();
                 w.change(Some(&old), Some(&next))?;
             }

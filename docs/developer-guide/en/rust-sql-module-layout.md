@@ -77,6 +77,27 @@ of the stream.
 operations through a `StatementWriter`. The SQL session controls statement
 completion and transaction commit.
 
+### PL/pgSQL expression index keys
+
+Index builds and writes can evaluate a key without a SQL session. For a block
+with one or more scalar `PERFORM` statements followed by a scalar `RETURN`,
+the [PL/pgSQL compiler](../../../rust/plpgsql/src/compile.rs) supplies the
+statements in source order. The [routine binder](../../../rust/sql/src/session/ddl/routine.rs)
+stores an optional sequence of immutable expressions alongside the block.
+It accepts a subset of built-in operations on integers, booleans and text.
+
+An index key can use this sequence for a direct call to an `IMMUTABLE`
+invoker function with column arguments and no function-local settings.
+The row evaluator skips all steps for a `STRICT` call with a null input.
+Otherwise it discards each `PERFORM` result while propagating errors, then
+evaluates `RETURN`. Ordinary calls still use the language handler. While the
+index exists, these calls resolve built-ins in `pg_catalog` before any caller
+schema so a shadowing operator cannot change the key.
+
+Drop the dependent index before replacing the function or changing its
+evaluation semantics. See the [index regression cases](../../../tests/pgtest/cases/ddl/t/standalone_routine_restrictions.test)
+for examples of supported keys and restrictions on other stored expressions.
+
 ## Service and storage boundaries
 
 - [server/src/main.rs](../../../rust/server/src/main.rs) accepts TCP connections

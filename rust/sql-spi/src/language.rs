@@ -46,6 +46,8 @@ pub enum Projection {
         notices: Vec<FunctionNotice>,
     },
     Row(Vec<Option<Vec<u8>>>),
+    /// Discarded scalar queries followed by the return query.
+    IndexSteps(Vec<Vec<u8>>),
 }
 
 pub enum Validation<'a> {

@@ -69,7 +69,32 @@ impl IndexExpression {
     }
 }
 
+impl Resolver<'_, '_> {
+    pub fn require_index_calls(self, parts: &[IndexPart]) -> Result<()> {
+        for part in parts {
+            for oid in part.index_calls() {
+                self.require_execute(oid)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 impl IndexPart {
+    // Stored steps do not re-enter the language handler to check EXECUTE.
+    pub(crate) fn index_calls(&self) -> std::collections::BTreeSet<Oid> {
+        let mut calls = std::collections::BTreeSet::new();
+        if let Self::Expression(key, _) = self {
+            if let Some((result, steps)) = key.value.index_steps() {
+                calls.extend(key.value.called_function());
+                for step in steps.iter().chain([result]) {
+                    calls.extend(step.called_functions());
+                }
+            }
+        }
+        calls
+    }
+
     pub(crate) fn expression(reader: Reader<'_>, relation: Oid, value: Expr, options: ColumnKey) -> Result<Self> {
         let ty = value.try_return_type().ok_or(Error::UnsupportedConstraint)?;
         let key = if let Some(element) = ty.record_element().filter(|_| ty.domain_array_storage().is_none()) {
@@ -300,6 +325,20 @@ impl IndexEntry {
 }
 
 impl Reader<'_> {
+    pub(crate) fn uses_index_program(self, oid: Oid) -> Result<bool> {
+        for dep in self.incoming(ObjectAddress::procedure(oid))? {
+            if dep.classid != Class::DEF.oid || dep.objsubid != 0 { continue; }
+            let Some(index) = self.get::<IndexEntry>(dep.objid)? else { continue };
+            if self.index_parts(&index)?.parts.iter().any(|part| {
+                matches!(part, IndexPart::Expression(key, _)
+                    if key.value.called_function() == Some(oid) && key.value.index_steps().is_some())
+            }) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub(crate) fn index_classes(self, method: Oid, attrs: &[Attribute]) -> Result<String> {
         let types = attrs.iter().map(|a| {
             let oid = a.atttypid;
