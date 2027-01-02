@@ -14,7 +14,7 @@
 
 use super::{ClusterCatalog, DatabaseId, Error, LoginRole, Result};
 use catalog_storage::Bootstrap;
-use std::collections::HashMap;
+use std::collections::{hash_map::Entry, HashMap};
 use std::sync::{Arc, Mutex};
 
 /// Session admission and database retirement share the same lifetime fence.
@@ -61,10 +61,13 @@ pub struct LoginGuard {
 impl Drop for LoginGuard {
     fn drop(&mut self) {
         let mut logins = self.directory.logins.lock().unwrap();
-        let count = logins.get_mut(&self.role).unwrap();
-        *count -= 1;
-        if *count == 0 {
-            logins.remove(&self.role);
+        let Entry::Occupied(mut login) = logins.entry(self.role) else {
+            unreachable!("a live login guard owns a connection slot");
+        };
+        if *login.get() == 1 {
+            login.remove();
+        } else {
+            *login.get_mut() -= 1;
         }
     }
 }
